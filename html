@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dessao Foresight — Árvore de Possibilidades (PoC)</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: rgba(255,255,255,.06);
+      --text: rgba(255,255,255,.92);
+      --muted: rgba(255,255,255,.65);
+      --line: rgba(255,255,255,.25);
+      --node: rgba(255,255,255,.9);
+      --nodeHidden: rgba(255,255,255,0);
+      --glow: rgba(255,255,255,.18);
+    }
+
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: radial-gradient(1200px 700px at 40% 30%, rgba(130,170,255,.22), transparent 55%),
+                  radial-gradient(900px 600px at 70% 70%, rgba(255,160,200,.16), transparent 55%),
+                  var(--bg);
+      color: var(--text);
+      font: 14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, "Helvetica Neue", Arial;
+      overflow: hidden;
+    }
+
+    .wrap {
+      position: relative;
+      height: 100%;
+      width: 100%;
+    }
+
+    .hud {
+      position: absolute;
+      top: 16px; left: 16px;
+      background: var(--panel);
+      border: 1px solid rgba(255,255,255,.12);
+      border-radius: 14px;
+      padding: 12px 14px;
+      backdrop-filter: blur(10px);
+      max-width: 380px;
+    }
+    .hud h1 { font-size: 14px; margin: 0 0 6px; }
+    .hud p { margin: 0; color: var(--muted); }
+    .hud code { color: var(--text); }
+
+    svg { width: 100%; height: 100%; display: block; }
+
+    .edge {
+      stroke: var(--line);
+      stroke-width: 2;
+      fill: none;
+      opacity: 0;
+      transition: opacity .25s ease;
+    }
+
+    .node {
+      cursor: default;
+      opacity: 0;
+      transform-origin: center;
+      transition: opacity .25s ease, transform .25s ease, filter .25s ease;
+    }
+
+    .node.visible {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .node.hidden {
+      opacity: 0;
+      transform: scale(.96);
+    }
+
+    .node circle {
+      fill: var(--node);
+      filter: drop-shadow(0 0 12px var(--glow));
+    }
+
+    .node text {
+      fill: var(--text);
+      font-size: 13px;
+      paint-order: stroke;
+      stroke: rgba(0,0,0,.45);
+      stroke-width: 3px;
+      stroke-linejoin: round;
+    }
+
+    .node .tag {
+      fill: rgba(255,255,255,.7);
+      font-size: 11px;
+      stroke: rgba(0,0,0,.35);
+      stroke-width: 3px;
+    }
+
+    .node.center circle {
+      r: 12;
+    }
+    .node.center text { font-weight: 700; }
+
+    .tooltip {
+      position: absolute;
+      pointer-events: none;
+      opacity: 0;
+      transform: translate(-50%, -115%);
+      background: rgba(10, 14, 28, .92);
+      border: 1px solid rgba(255,255,255,.14);
+      border-radius: 12px;
+      padding: 10px 12px;
+      backdrop-filter: blur(10px);
+      max-width: 280px;
+      color: var(--text);
+      transition: opacity .12s ease;
+      box-shadow: 0 10px 24px rgba(0,0,0,.25);
+      font-size: 12.5px;
+    }
+    .tooltip .t { font-weight: 700; margin-bottom: 4px; }
+    .tooltip .d { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap" id="wrap">
+    <div class="hud">
+      <h1>Dessao Foresight — Árvore de Possibilidades (exemplo)</h1>
+      <p>Mova o mouse para <b>revelar tendências</b> e <b>cenários</b>. A lógica é por <code>proximidade</code> (distância do cursor).</p>
+    </div>
+
+    <div class="tooltip" id="tooltip">
+      <div class="t"></div>
+      <div class="d"></div>
+    </div>
+
+    <svg id="viz" viewBox="0 0 1200 700" aria-label="Mapa interativo de possibilidades">
+      <defs>
+        <radialGradient id="soft" cx="50%" cy="50%" r="60%">
+          <stop offset="0%" stop-color="rgba(255,255,255,.35)"/>
+          <stop offset="100%" stop-color="rgba(255,255,255,0)"/>
+        </radialGradient>
+      </defs>
+
+      <!-- “aura” sutil no centro -->
+      <circle cx="600" cy="350" r="140" fill="url(#soft)" opacity=".25"></circle>
+
+      <g id="edges"></g>
+      <g id="nodes"></g>
+    </svg>
+  </div>
+
+  <script>
+    /**
+     * PoC: “revelação por proximidade do mouse”.
+     * - Cada nó tem: id, label, tipo, descrição, posição (x,y), parent (conexão)
+     * - Um nó fica visível quando o mouse chega a X px dele OU do seu “pai”
+     *   (isso cria a sensação de ramificação progressiva)
+     */
+
+    const svg = document.getElementById("viz");
+    const edgesG = document.getElementById("edges");
+    const nodesG = document.getElementById("nodes");
+    const tooltip = document.getElementById("tooltip");
+    const wrap = document.getElementById("wrap");
+
+    // Ajuste fino de sensibilidade
+    const REVEAL_RADIUS = 170;     // distância do mouse para revelar nó
+    const CHILD_BONUS = 40;        // “facilita” revelar filhos quando o pai já apareceu
+
+    // Exemplo de dados (troquem conteúdo livremente)
+    const data = [
+      { id: "now", type: "agora", label: "Situação atual", desc: "Contexto presente que queremos entender.", x: 600, y: 350, parent: null },
+
+      { id: "t1", type: "tendencia", label: "Mudança tecnológica", desc: "Evolução de tecnologias, plataformas e automação.", x: 360, y: 220, parent: "now" },
+      { id: "t2", type: "tendencia", label: "Comportamento do consumidor", desc: "Mudanças de hábito, valores, canais e expectativas.", x: 880, y: 210, parent: "now" },
+      { id: "t3", type: "tendencia", label: "Regulação e reputação", desc: "Leis, ética, governança e pressão social.", x: 660, y: 520, parent: "now" },
+
+      { id: "c11", type: "cenario", label: "IA como padrão", desc: "Automação e copilotos viram infraestrutura de trabalho.", x: 200, y: 120, parent: "t1" },
+      { id: "c12", type: "cenario", label: "Criação híbrida", desc: "Humano + IA para criatividade com curadoria e direção.", x: 420, y: 80, parent: "t1" },
+      { id: "c13", type: "cenario", label: "Saturação de conteúdo", desc: "Excesso de produção e disputa por atenção/credibilidade.", x: 470, y: 300, parent: "t1" },
+
+      { id: "c21", type: "cenario", label: "Consumidor antifricção", desc: "Jornadas curtas, instantâneas e personalizadas.", x: 1030, y: 120, parent: "t2" },
+      { id: "c22", type: "cenario", label: "Comunidades fechadas", desc: "Canais proprietários e microcomunidades crescem.", x: 940, y: 320, parent: "t2" },
+
+      { id: "c31", type: "cenario", label: "Compliance por design", desc: "Regras e auditoria automatizada viram requisito.", x: 770, y: 610, parent: "t3" },
+      { id: "c32", type: "cenario", label: "Reputação como ativo", desc: "Confiança e transparência geram vantagem competitiva.", x: 520, y: 620, parent: "t3" },
+    ];
+
+    // Estado de visibilidade
+    const state = new Map(data.map(n => [n.id, { visible: n.id === "now" }]));
+
+    // Helper: achar nó
+    const byId = (id) => data.find(n => n.id === id);
+
+    // Criar edges (linhas)
+    const edgeEls = new Map();
+    data.forEach(n => {
+      if (!n.parent) return;
+      const p = byId(n.parent);
+      const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      line.setAttribute("class", "edge");
+      line.dataset.from = p.id;
+      line.dataset.to = n.id;
+
+      // Curva leve pra ficar mais “orgânico”
+      const midX = (p.x + n.x) / 2;
+      const midY = (p.y + n.y) / 2 - 40;
+      line.setAttribute("d", `M ${p.x} ${p.y} Q ${midX} ${midY} ${n.x} ${n.y}`);
+
+      edgesG.appendChild(line);
+      edgeEls.set(n.id, line);
+    });
+
+    // Criar nodes
+    const nodeEls = new Map();
+    data.forEach(n => {
+      const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      g.setAttribute("class", `node ${n.id === "now" ? "center" : ""}`);
+      g.dataset.id = n.id;
+
+      const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      circle.setAttribute("cx", n.x);
+      circle.setAttribute("cy", n.y);
+      circle.setAttribute("r", n.id === "now" ? 12 : 9);
+
+      const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      label.setAttribute("x", n.x + 14);
+      label.setAttribute("y", n.y + 4);
+      label.textContent = n.label;
+
+      const tag = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      tag.setAttribute("class", "tag");
+      tag.setAttribute("x", n.x + 14);
+      tag.setAttribute("y", n.y + 20);
+      tag.textContent = n.type.toUpperCase();
+
+      g.appendChild(circle);
+      g.appendChild(label);
+      if (n.id !== "now") g.appendChild(tag);
+
+      // Tooltip no hover do nó (quando visível)
+      g.addEventListener("mouseenter", (e) => {
+        if (!state.get(n.id).visible) return;
+        showTooltip(n, e);
+      });
+      g.addEventListener("mousemove", (e) => {
+        if (!state.get(n.id).visible) return;
+        moveTooltip(e);
+      });
+      g.addEventListener("mouseleave", hideTooltip);
+
+      nodesG.appendChild(g);
+      nodeEls.set(n.id, g);
+    });
+
+    function render() {
+      data.forEach(n => {
+        const v = state.get(n.id).visible;
+        const el = nodeEls.get(n.id);
+        el.classList.toggle("visible", v);
+        el.classList.toggle("hidden", !v);
+
+        // Linha aparece quando o nó aparece
+        const edge = edgeEls.get(n.id);
+        if (edge) edge.style.opacity = v ? "1" : "0";
+      });
+    }
+
+    // Converter mouse -> coords do viewBox
+    function getMouseInSvg(evt) {
+      const pt = svg.createSVGPoint();
+      pt.x = evt.clientX;
+      pt.y = evt.clientY;
+      const ctm = svg.getScreenCTM().inverse();
+      const p = pt.matrixTransform(ctm);
+      return { x: p.x, y: p.y };
+    }
+
+    function dist(a, b) {
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      return Math.sqrt(dx*dx + dy*dy);
+    }
+
+    function updateVisibility(mouse) {
+      // regra:
+      // - nó aparece se mouse estiver perto dele
+      // - OU se mouse estiver perto do pai E o pai já estiver visível (efeito de ramificação)
+      data.forEach(n => {
+        if (n.id === "now") return;
+
+        const me = { x: n.x, y: n.y };
+        const dMe = dist(mouse, me);
+
+        let reveal = dMe <= REVEAL_RADIUS;
+
+        if (!reveal && n.parent) {
+          const p = byId(n.parent);
+          const pState = state.get(p.id).visible;
+          if (pState) {
+            const dParent = dist(mouse, { x: p.x, y: p.y });
+            reveal = dParent <= (REVEAL_RADIUS + CHILD_BONUS);
+          }
+        }
+
+        state.get(n.id).visible = reveal;
+      });
+
+      // garante que se um filho está visível, o pai também esteja (consistência)
+      data.forEach(n => {
+        if (!n.parent) return;
+        if (state.get(n.id).visible) state.get(n.parent).visible = true;
+      });
+
+      render();
+    }
+
+    // Tooltip helpers
+    function showTooltip(node, evt) {
+      tooltip.querySelector(".t").textContent = node.label;
+      tooltip.querySelector(".d").textContent = node.desc || "";
+      tooltip.style.opacity = "1";
+      moveTooltip(evt);
+    }
+    function moveTooltip(evt) {
+      const rect = wrap.getBoundingClientRect();
+      tooltip.style.left = (evt.clientX - rect.left) + "px";
+      tooltip.style.top  = (evt.clientY - rect.top) + "px";
+    }
+    function hideTooltip() {
+      tooltip.style.opacity = "0";
+    }
+
+    // Eventos
+    svg.addEventListener("mousemove", (evt) => {
+      const mouse = getMouseInSvg(evt);
+      updateVisibility(mouse);
+    });
+
+    svg.addEventListener("mouseleave", () => {
+      // ao sair, volta pro estado inicial
+      data.forEach(n => state.get(n.id).visible = (n.id === "now"));
+      hideTooltip();
+      render();
+    });
+
+    // Render inicial
+    render();
+  </script>
+</body>
+</html>
